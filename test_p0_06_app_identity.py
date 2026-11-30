@@ -303,3 +303,94 @@ async def test_legacy_token_is_accepted_during_compatibility_rollout(monkeypatch
     token = create_access_token({"sub": 12})
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
     assert await get_current_studio_user(credentials=credentials, current_user=user) is user
+
+
+from app.permissions import has_permission, require_permission
+
+
+def test_admin_permission_dependency_is_bound_to_studio_identity():
+    dependency = require_permission("client_apps:manage")
+    identity_dependency = dependency.__defaults__[0].dependency
+    assert identity_dependency is get_current_studio_user
+
+
+@pytest.mark.asyncio
+async def test_client_app_management_requires_studio_scoped_admin_token(monkeypatch):
+    monkeypatch.setenv("REQUIRE_STUDIO_APP_TOKEN", "true")
+    admin = SimpleNamespace(user_pk=12, role="admin")
+    credentials = HTTPAuthorizationCredentials(
+        scheme="Bearer",
+        credentials=create_access_token({
+            "sub": 12,
+            "aud": "studio",
+            "client_app": "studio",
+            "token_use": "app_access",
+        }),
+    )
+
+    authenticated_user = await get_current_studio_user(
+        credentials=credentials,
+        current_user=admin,
+    )
+    assert await require_permission("client_apps:manage")(authenticated_user) is admin
+
+
+@pytest.mark.asyncio
+async def test_generic_token_cannot_manage_client_apps_even_for_admin(monkeypatch):
+    monkeypatch.setenv("REQUIRE_STUDIO_APP_TOKEN", "true")
+    admin = SimpleNamespace(user_pk=12, role="admin")
+    credentials = HTTPAuthorizationCredentials(
+        scheme="Bearer",
+        credentials=create_access_token({"sub": 12}),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        authenticated_user = await get_current_studio_user(
+            credentials=credentials,
+            current_user=admin,
+        )
+        await require_permission("client_apps:manage")(authenticated_user)
+
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["professeur", "etudiant"])
+async def test_non_admin_studio_tokens_cannot_manage_client_apps(role, monkeypatch):
+    monkeypatch.setenv("REQUIRE_STUDIO_APP_TOKEN", "true")
+    user = SimpleNamespace(user_pk=12, role=role)
+    credentials = HTTPAuthorizationCredentials(
+        scheme="Bearer",
+        credentials=create_access_token({
+            "sub": 12,
+            "aud": "studio",
+            "client_app": "studio",
+            "token_use": "app_access",
+        }),
+    )
+
+    authenticated_user = await get_current_studio_user(
+        credentials=credentials,
+        current_user=user,
+    )
+    with pytest.raises(HTTPException) as exc:
+        await require_permission("client_apps:manage")(authenticated_user)
+
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("role", "permission", "allowed"),
+    [
+        ("admin", "client_apps:manage", True),
+        ("professeur", "client_apps:manage", False),
+        ("etudiant", "client_apps:manage", False),
+        ("admin", "content:read", True),
+        ("professeur", "content:read", True),
+        ("etudiant", "content:read", True),
+        ("professeur", "activity:read:own", True),
+        ("etudiant", "activity:read:own", True),
+    ],
+)
+def test_existing_role_permission_matrix(role, permission, allowed):
+    assert has_permission(SimpleNamespace(role=role), permission) is allowed
