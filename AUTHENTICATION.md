@@ -54,7 +54,7 @@ Après l'authentification utilisateur, le Studio échange le jeton utilisateur t
 
 Le JWT final est limité à `aud=studio` et `client_app=studio`. Lorsque `REQUIRE_STUDIO_APP_TOKEN=true`, les routes d'activité et les opérations d'administration exigent ce jeton. Le drapeau reste désactivé pendant le déploiement initial pour préserver les anciennes sessions ; les jetons génériques historiques restent alors acceptés temporairement.
 
-La migration `p008_studio_app_identity_oauth` doit être appliquée après `add_client_applications_registry` et `p006_user_card_progress`, avant le déploiement coordonné du backend et du Studio. Elle n'est pas appliquée automatiquement.
+La migration `p008_studio_app_identity_oauth` dépend de `p007_sync_conflicts`, au sommet de la chaîne `add_client_applications_registry` → `p006_user_card_progress` → `p007_sync_event_receipts` → `p007_sync_outbox_retry` → `p007_sync_conflicts`. Elle n'est pas appliquée automatiquement.
 
 ## Endpoints d'Authentification
 

@@ -19,7 +19,7 @@ La migration `p008_studio_app_identity_oauth` :
 - crée `oauth_authorization_codes` avec stockage du hash, expiration et consommation ;
 - enregistre le Studio avec les origines et callbacks de production et de développement vérifiés.
 
-Cette migration dépend de `p006_user_card_progress`, lui-même dépendant de `add_client_applications_registry`. Elle n'est pas exécutée par cette PR.
+Cette migration dépend de `p007_sync_conflicts`, au sommet de la chaîne `add_client_applications_registry` → `p006_user_card_progress` → `p007_sync_event_receipts` → `p007_sync_outbox_retry` → `p007_sync_conflicts`. Elle n'est pas exécutée par cette PR.
 
 ## Limites et sécurité
 - Le client ID et `X-Client-App` ne sont pas des secrets.
@@ -30,7 +30,7 @@ Cette migration dépend de `p006_user_card_progress`, lui-même dépendant de `a
 
 ## Déploiement progressif sans interruption
 1. Fusionner les PR backend et Studio après revue.
-2. Sauvegarder Neon puis appliquer les migrations dans l'ordre : `add_client_applications_registry`, `p007_sync_conflicts`, `p008_studio_app_identity_oauth`.
+2. Sauvegarder Neon puis appliquer les migrations dans l'ordre : `add_client_applications_registry`, `p006_user_card_progress`, `p007_sync_event_receipts`, `p007_sync_outbox_retry`, `p007_sync_conflicts`, `p008_studio_app_identity_oauth`.
 3. Déployer le backend avec `REQUIRE_STUDIO_APP_TOKEN=false` (ou absent) : les nouveaux endpoints OAuth sont disponibles et les anciens jetons restent temporairement acceptés.
 4. Déployer le Studio PKCE et vérifier les connexions email, Google, les anciens jetons, les quiz et les progressions.
 5. Activer `REQUIRE_STUDIO_APP_TOKEN=true` dans l'environnement backend puis redéployer. À partir de là, les routes d'activité refusent les jetons génériques.
