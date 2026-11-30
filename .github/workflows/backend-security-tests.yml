@@ -34,7 +34,7 @@ jobs:
       - name: Validate Alembic migration graph has one head
         shell: bash
         run: |
-          heads="$(python -m alembic heads)"
+          heads="$(alembic heads)"
           printf '%s\n' "$heads"
           count="$(printf '%s\n' "$heads" | grep -c '(head)' || true)"
           test "$count" -eq 1
