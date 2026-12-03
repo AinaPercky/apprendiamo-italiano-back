@@ -346,6 +346,15 @@ class DualWriteSession:
         self._queued_dirty_ids.add(id(instance))
 
     async def execute(self, statement, params=None, *, execution_options=None, bind_arguments=None, **kwargs):
+        if not REPLICATION_ENABLED:
+            return await self._active.execute(
+                statement,
+                params,
+                execution_options=execution_options,
+                bind_arguments=bind_arguments,
+                **kwargs,
+            )
+
         is_dml = any(getattr(statement, flag, False) for flag in ("is_insert", "is_update", "is_delete"))
         if not is_dml:
             return await self._active.execute(
@@ -744,7 +753,7 @@ async def get_db_status() -> dict:
     return {
         "active": "neon" if neon_ok else ("supabase" if supabase_ok else "none"),
         "neon": "up" if neon_ok else "down",
-        "supabase": "up" if supabase_ok else "down",
+        "supabase": "disabled" if IS_STAGING_PREVIEW else ("up" if supabase_ok else "down"),
         "pending_events": pending,
         "dual_write": bool(neon_ok and supabase_ok),
     }
