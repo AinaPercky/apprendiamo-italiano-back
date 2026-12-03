@@ -46,6 +46,16 @@ Les nouveaux access tokens portent le claim `type=access`. Les access tokens his
 
 ---
 
+## Identité applicative du Studio
+
+Après l'authentification utilisateur, le Studio échange le jeton utilisateur transitoire via un flux Authorization Code + PKCE S256 :
+- `POST /api/oauth/authorize` : formulaire navigateur, vérifie l'origine, le client actif et l'URI de callback exacte, puis redirige vers le callback enregistré ;
+- `POST /api/oauth/token` : échange le code à usage unique et le vérificateur PKCE contre un JWT applicatif.
+
+Le JWT final est limité à `aud=studio` et `client_app=studio`. Lorsque `REQUIRE_STUDIO_APP_TOKEN=true`, les routes d'activité et les opérations d'administration exigent ce jeton. Le drapeau reste désactivé pendant le déploiement initial pour préserver les anciennes sessions ; les jetons génériques historiques restent alors acceptés temporairement.
+
+La migration `p008_studio_app_identity_oauth` dépend de `p007_sync_conflicts`, au sommet de la chaîne `add_client_applications_registry` → `p006_user_card_progress` → `p007_sync_event_receipts` → `p007_sync_outbox_retry` → `p007_sync_conflicts`. Elle n'est pas appliquée automatiquement.
+
 ## Endpoints d'Authentification
 
 ### 1. Enregistrement (Standard)

@@ -55,8 +55,13 @@ def _normalize_db_url(url: str) -> tuple[str, dict]:
     return normalized, connect_args
 
 
-PRIMARY_URL_RAW = os.getenv("DATABASE_URL", "postgresql+asyncpg://postgres:admin@localhost:5432/apprendiamo_db")
-SECONDARY_URL_RAW = os.getenv("SUPABASE_DATABASE_URL", "")
+from .database_config import resolve_database_urls
+
+PRIMARY_URL_RAW, SECONDARY_URL_RAW, IS_STAGING_PREVIEW = resolve_database_urls(
+    os.environ,
+    default_primary="postgresql+asyncpg://postgres:admin@localhost:5432/apprendiamo_db",
+)
+REPLICATION_ENABLED = not IS_STAGING_PREVIEW
 
 PRIMARY_URL, PRIMARY_CONNECT_ARGS = _normalize_db_url(PRIMARY_URL_RAW)
 SECONDARY_URL, SECONDARY_CONNECT_ARGS = _normalize_db_url(SECONDARY_URL_RAW)
@@ -341,6 +346,15 @@ class DualWriteSession:
         self._queued_dirty_ids.add(id(instance))
 
     async def execute(self, statement, params=None, *, execution_options=None, bind_arguments=None, **kwargs):
+        if not REPLICATION_ENABLED:
+            return await self._active.execute(
+                statement,
+                params,
+                execution_options=execution_options,
+                bind_arguments=bind_arguments,
+                **kwargs,
+            )
+
         is_dml = any(getattr(statement, flag, False) for flag in ("is_insert", "is_update", "is_delete"))
         if not is_dml:
             return await self._active.execute(
@@ -433,6 +447,13 @@ class DualWriteSession:
             await self._mirror.merge(clone)
 
     async def commit(self):
+        # Preview staging is deliberately isolated: business writes are committed
+        # only to its Neon database and never journaled for cross-database replay.
+        if not REPLICATION_ENABLED:
+            await self._active.commit()
+            self._clear_tracking()
+            return
+
         # Snapshot ORM mutations before flush clears SQLAlchemy's dirty set.
         self._queue_dirty_objects()
         await self._active.flush()
@@ -706,6 +727,8 @@ async def _replicate_pending(source_session: AsyncSession, target_session: Async
 
 async def reconcile_once():
     """Réconcilie les événements en attente dans les deux directions."""
+    if not REPLICATION_ENABLED:
+        return
     if not (await _healthy(engine)) or not (await _healthy(secondary_engine)):
         return
     async with SessionLocal() as neon, SecondarySessionLocal() as supabase:
@@ -717,12 +740,12 @@ async def get_db_status() -> dict:
     neon_ok = await _healthy(engine)
     supabase_ok = await _healthy(secondary_engine)
     pending = {"neon": None, "supabase": None}
-    if neon_ok:
+    if REPLICATION_ENABLED and neon_ok:
         async with SessionLocal() as session:
             pending["neon"] = len((await session.execute(
                 select(sync_outbox.c.event_id).where(sync_outbox.c.status == "pending", sync_outbox.c.source_db == "neon").limit(1000)
             )).all())
-    if supabase_ok and SecondarySessionLocal:
+    if REPLICATION_ENABLED and supabase_ok and SecondarySessionLocal:
         async with SecondarySessionLocal() as session:
             pending["supabase"] = len((await session.execute(
                 select(sync_outbox.c.event_id).where(sync_outbox.c.status == "pending", sync_outbox.c.source_db == "supabase").limit(1000)
@@ -730,7 +753,7 @@ async def get_db_status() -> dict:
     return {
         "active": "neon" if neon_ok else ("supabase" if supabase_ok else "none"),
         "neon": "up" if neon_ok else "down",
-        "supabase": "up" if supabase_ok else "down",
+        "supabase": "disabled" if IS_STAGING_PREVIEW else ("up" if supabase_ok else "down"),
         "pending_events": pending,
         "dual_write": bool(neon_ok and supabase_ok),
     }
@@ -758,12 +781,18 @@ async def init_db():
             secondary_ok = await _healthy(secondary_engine)
             if not primary_ok and not secondary_ok:
                 raise ConnectionError("Neon et Supabase sont indisponibles")
-            logger.info("DB dual active: neon=%s supabase=%s", primary_ok, secondary_ok)
-            for target in (engine if primary_ok else None, secondary_engine if secondary_ok else None):
-                if target is not None:
-                    async with target.begin() as conn:
-                        await conn.run_sync(sync_outbox.create, checkfirst=True)
-            if os.getenv("DB_CREATE_TABLES", "0") == "1":
+            logger.info(
+                "DB targets active: primary=%s secondary=%s isolated_preview=%s",
+                primary_ok,
+                secondary_ok,
+                IS_STAGING_PREVIEW,
+            )
+            if REPLICATION_ENABLED:
+                for target in (engine if primary_ok else None, secondary_engine if secondary_ok else None):
+                    if target is not None:
+                        async with target.begin() as conn:
+                            await conn.run_sync(sync_outbox.create, checkfirst=True)
+            if REPLICATION_ENABLED and os.getenv("DB_CREATE_TABLES", "0") == "1":
                 from . import models
                 target_engine = engine if primary_ok else secondary_engine
                 async with target_engine.begin() as conn:
@@ -778,12 +807,21 @@ async def init_db():
 
 @asynccontextmanager
 async def lifespan(app):
-    logger.info("Démarrage backend dual Neon/Supabase")
+    logger.info(
+        "Démarrage backend (isolated_preview=%s, replication_enabled=%s)",
+        IS_STAGING_PREVIEW,
+        REPLICATION_ENABLED,
+    )
     await init_db()
-    worker = asyncio.create_task(_sync_worker(), name="sync-outbox-worker")
+    worker = (
+        asyncio.create_task(_sync_worker(), name="sync-outbox-worker")
+        if REPLICATION_ENABLED
+        else None
+    )
     yield
-    worker.cancel()
-    await asyncio.gather(worker, return_exceptions=True)
+    if worker is not None:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
     await engine.dispose()
     if secondary_engine is not None:
         await secondary_engine.dispose()
@@ -793,7 +831,7 @@ async def lifespan(app):
 async def get_db() -> DualWriteSession:
     """Sélectionne la base saine et conserve l’autre comme miroir."""
     primary_ok = await _healthy(engine)
-    secondary_ok = await _healthy(secondary_engine)
+    secondary_ok = await _healthy(secondary_engine) if REPLICATION_ENABLED else False
     if primary_ok:
         async with SessionLocal() as primary_session:
             mirror_context = SecondarySessionLocal() if secondary_ok and SecondarySessionLocal else None
@@ -802,7 +840,7 @@ async def get_db() -> DualWriteSession:
                     yield DualWriteSession(primary_session, mirror_session, "neon")
             else:
                 yield DualWriteSession(primary_session, None, "neon")
-    elif secondary_ok and SecondarySessionLocal:
+    elif REPLICATION_ENABLED and secondary_ok and SecondarySessionLocal:
         async with SecondarySessionLocal() as secondary_session:
             yield DualWriteSession(secondary_session, None, "supabase")
     else:

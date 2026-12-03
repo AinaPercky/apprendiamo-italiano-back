@@ -20,7 +20,11 @@ from app.client_applications import client_applications  # register client app t
 
 # this is the Alembic Config object
 config = context.config
-db_url = os.getenv("DATABASE_URL")
+from app.database_config import resolve_database_urls
+
+# Keep Alembic on the same database target as the application. In Vercel
+# Preview, the resolver refuses to fall back to production DATABASE_URL.
+db_url, _, _ = resolve_database_urls(os.environ)
 DB_CONNECT_ARGS: dict = {}
 
 
