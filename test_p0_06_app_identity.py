@@ -394,3 +394,47 @@ async def test_non_admin_studio_tokens_cannot_manage_client_apps(role, monkeypat
 )
 def test_existing_role_permission_matrix(role, permission, allowed):
     assert has_permission(SimpleNamespace(role=role), permission) is allowed
+
+
+from app.database_config import resolve_database_urls
+
+
+def test_preview_database_target_fails_closed_without_staging_url():
+    with pytest.raises(RuntimeError, match="STAGING_DATABASE_URL"):
+        resolve_database_urls({
+            "VERCEL_ENV": "preview",
+            "DATABASE_URL": "postgresql://production-primary",
+            "SUPABASE_DATABASE_URL": "postgresql://production-mirror",
+        })
+
+
+def test_preview_database_target_uses_staging_and_disables_mirror():
+    primary, secondary, isolated_preview = resolve_database_urls({
+        "VERCEL_ENV": "preview",
+        "STAGING_DATABASE_URL": "postgresql://isolated-staging",
+        "DATABASE_URL": "postgresql://production-primary",
+        "SUPABASE_DATABASE_URL": "postgresql://production-mirror",
+    })
+    assert primary == "postgresql://isolated-staging"
+    assert secondary is None
+    assert isolated_preview is True
+
+
+def test_production_database_targets_preserve_existing_primary_and_mirror():
+    primary, secondary, isolated_preview = resolve_database_urls({
+        "VERCEL_ENV": "production",
+        "DATABASE_URL": "postgresql://production-primary",
+        "SUPABASE_DATABASE_URL": "postgresql://production-mirror",
+        "STAGING_DATABASE_URL": "postgresql://isolated-staging",
+    })
+    assert primary == "postgresql://production-primary"
+    assert secondary == "postgresql://production-mirror"
+    assert isolated_preview is False
+
+
+def test_local_database_target_keeps_existing_default():
+    default = "postgresql+asyncpg://postgres:admin@localhost:5432/apprendiamo_db"
+    primary, secondary, isolated_preview = resolve_database_urls({}, default_primary=default)
+    assert primary == default
+    assert secondary is None
+    assert isolated_preview is False
