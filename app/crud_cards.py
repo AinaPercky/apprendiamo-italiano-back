@@ -57,12 +57,24 @@ async def create_deck(db: AsyncSession, deck: schemas.DeckCreate, created_by: in
     return db_deck
 
 
-async def get_decks(db: AsyncSession, skip: int = 0, limit: int = 10, search: Optional[str] = None) -> List[models.Deck]:
+async def get_decks(
+    db: AsyncSession,
+    skip: int = 0,
+    limit: int = 10,
+    search: Optional[str] = None,
+    published_only: bool = False,
+) -> List[models.Deck]:
     stmt = select(models.Deck).options(
         joinedload(models.Deck.cards).selectinload(models.Card.audio)
-    ).offset(skip).limit(limit)
+    )
+    if published_only:
+        stmt = stmt.where(
+            models.Deck.visibility == "global",
+            models.Deck.published_at.is_not(None),
+        )
     if search:
         stmt = stmt.where(models.Deck.name.ilike(f"%{search}%"))
+    stmt = stmt.offset(skip).limit(limit)
     result = await db.execute(stmt)
     return result.unique().scalars().all()
 
