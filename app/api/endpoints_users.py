@@ -4,7 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from datetime import timedelta
 
 from ..database import get_db
-from .. import schemas, crud_users
+from .. import schemas, crud_users, crud_access, crud_quiz
 from ..crud_google_users import (
     GoogleAccountConflictError,
     create_or_update_google_user,
@@ -299,7 +299,40 @@ async def create_user_score(
     current_user = Depends(get_current_studio_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Enregistre un nouveau score pour l'utilisateur actuel."""
+    """Enregistre un score après vérification de l'accès au deck et à la carte."""
+    if score_data.deck_pk is not None:
+        deck = await crud_access.get_quiz_accessible_deck(
+            db, current_user, score_data.deck_pk
+        )
+        if deck is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Deck introuvable ou non publié",
+            )
+
+        access = await crud_access.access_response(
+            db, current_user, "deck", score_data.deck_pk
+        )
+        if not access.allowed:
+            raise HTTPException(
+                status_code=402,
+                detail="Un pass actif est requis pour enregistrer ce score",
+            )
+
+        if score_data.card_pk is not None and not await crud_quiz.card_belongs_to_deck(
+            db, score_data.card_pk, score_data.deck_pk
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Carte introuvable dans ce deck",
+            )
+    elif score_data.card_pk is not None:
+        if not await crud_users.card_exists(db, score_data.card_pk):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Carte introuvable",
+            )
+
     score = await crud_users.create_score(db, current_user.user_pk, score_data)
     return schemas.UserScore.model_validate(score)
 
