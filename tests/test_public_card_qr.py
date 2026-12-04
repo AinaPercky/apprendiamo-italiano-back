@@ -46,6 +46,69 @@ class PublicCardQRAuthorizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(owned, set())
         db.execute.assert_not_awaited()
 
+    async def test_teacher_can_revoke_own_link(self):
+        db = MagicMock()
+        link = MagicMock()
+        link.created_by = 7
+        link.revoked_at = None
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = link
+        db.execute = AsyncMock(return_value=result)
+        db.commit = AsyncMock()
+        teacher = MagicMock(role="professeur", user_pk=7)
+
+        revoked = await crud_public_card_qr.revoke_public_qr_link(db, 42, teacher)
+
+        self.assertTrue(revoked)
+        self.assertIsNotNone(link.revoked_at)
+        db.commit.assert_awaited_once()
+
+    async def test_teacher_cannot_revoke_another_users_link(self):
+        db = MagicMock()
+        link = MagicMock()
+        link.created_by = 8
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = link
+        db.execute = AsyncMock(return_value=result)
+        teacher = MagicMock(role="professeur", user_pk=7)
+
+        with self.assertRaises(PermissionError):
+            await crud_public_card_qr.revoke_public_qr_link(db, 42, teacher)
+
+        db.commit.assert_not_awaited()
+
+    async def test_revoke_is_idempotent(self):
+        db = MagicMock()
+        link = MagicMock()
+        link.created_by = 7
+        link.revoked_at = object()
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = link
+        db.execute = AsyncMock(return_value=result)
+        db.commit = AsyncMock()
+        teacher = MagicMock(role="professeur", user_pk=7)
+
+        revoked = await crud_public_card_qr.revoke_public_qr_link(db, 42, teacher)
+
+        self.assertTrue(revoked)
+        db.commit.assert_not_awaited()
+
+    async def test_admin_can_revoke_legacy_link_without_creator(self):
+        db = MagicMock()
+        link = MagicMock()
+        link.created_by = None
+        link.revoked_at = None
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = link
+        db.execute = AsyncMock(return_value=result)
+        db.commit = AsyncMock()
+        admin = MagicMock(role="admin", user_pk=1)
+
+        revoked = await crud_public_card_qr.revoke_public_qr_link(db, 42, admin)
+
+        self.assertTrue(revoked)
+        db.commit.assert_awaited_once()
+
 
 if __name__ == "__main__":
     unittest.main()
