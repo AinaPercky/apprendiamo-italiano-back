@@ -231,7 +231,10 @@ async def read_card_audio(
     return Response(
         content=payload,
         media_type=content_type,
-        headers={"Content-Disposition": 'inline; filename="pronunciation.mp3"'},
+        headers={
+            "Content-Disposition": 'inline; filename="pronunciation.mp3"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
