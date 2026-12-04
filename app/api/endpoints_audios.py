@@ -65,8 +65,9 @@ async def stream_audio(
     if audio is None:
         raise HTTPException(status_code=404, detail="Fichier audio introuvable")
     payload, content_type = audio
-    is_public = item.visibility == "global" and item.published_at is not None
-    cache_control = "public, max-age=31536000, immutable" if is_public else "private, no-store"
+    # Le statut de publication peut changer : ne pas conserver une copie audio
+    # publique pendant un an après une éventuelle dépublication.
+    cache_control = "no-store"
     return Response(
         content=payload,
         media_type=content_type,
