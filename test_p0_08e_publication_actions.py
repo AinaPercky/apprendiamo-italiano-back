@@ -137,3 +137,96 @@ async def test_publication_helpers_are_idempotent_and_use_utc_timestamps():
     assert (audio.visibility, audio.published_at) == ("private", None)
     assert db.commits == 4
     assert db.refreshes == 4
+
+
+
+@pytest.mark.asyncio
+async def test_student_card_access_requires_published_deck_and_active_access(monkeypatch):
+    from app.api import endpoints_cards
+
+    class ScalarResult:
+        def __init__(self, values):
+            self.values = values
+        def scalars(self):
+            return self
+        def all(self):
+            return self.values
+
+    class FakeDB:
+        def __init__(self, published_ids, legacy_deck=None):
+            self.published_ids = published_ids
+            self.legacy_deck = legacy_deck
+        async def execute(self, _query):
+            return ScalarResult(self.published_ids)
+        async def get(self, _model, _pk):
+            return self.legacy_deck
+
+    user = SimpleNamespace(user_pk=7, role="etudiant")
+    card = SimpleNamespace(deck_pk=None)
+
+    # Aucun deck publié : la carte est retirée du catalogue étudiant.
+    assert await endpoints_cards._student_card_access_error(
+        FakeDB([]), user, 21, card
+    ) == 404
+
+    async def access_denied(_db, _user, _kind, _deck_id):
+        return SimpleNamespace(allowed=False)
+    monkeypatch.setattr(endpoints_cards.crud_access, "access_response", access_denied)
+    assert await endpoints_cards._student_card_access_error(
+        FakeDB([4]), user, 21, card
+    ) == 402
+
+    async def access_allowed(_db, _user, _kind, _deck_id):
+        return SimpleNamespace(allowed=True)
+    monkeypatch.setattr(endpoints_cards.crud_access, "access_response", access_allowed)
+    assert await endpoints_cards._student_card_access_error(
+        FakeDB([4]), user, 21, card
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_student_card_remains_accessible_through_another_published_deck(monkeypatch):
+    from app.api import endpoints_cards
+
+    class ScalarResult:
+        def scalars(self):
+            return self
+        def all(self):
+            return [8]
+
+    class FakeDB:
+        async def execute(self, _query):
+            return ScalarResult()
+
+    async def access(_db, _user, _kind, deck_id):
+        return SimpleNamespace(allowed=(deck_id == 8))
+    monkeypatch.setattr(endpoints_cards.crud_access, "access_response", access)
+
+    result = await endpoints_cards._student_card_access_error(
+        FakeDB(),
+        SimpleNamespace(user_pk=7, role="etudiant"),
+        21,
+        SimpleNamespace(deck_pk=3),  # deck principal potentiellement dépublié
+    )
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_unpublished_audio_is_not_readable_by_student_or_anonymous():
+    from app.audio_access import can_read_audio_item
+
+    item = SimpleNamespace(visibility="private", published_at=None, created_by=12)
+    student = SimpleNamespace(user_pk=12, role="etudiant")
+    assert await can_read_audio_item(object(), item, student) is False
+    assert await can_read_audio_item(object(), item, None) is False
+
+
+@pytest.mark.asyncio
+async def test_published_audio_is_public_and_teacher_can_read_own_private_audio():
+    from app.audio_access import can_read_audio_item
+
+    public_item = SimpleNamespace(visibility="global", published_at=datetime.now(timezone.utc), created_by=12)
+    private_item = SimpleNamespace(visibility="private", published_at=None, created_by=12)
+    teacher = SimpleNamespace(user_pk=12, role="professeur")
+    assert await can_read_audio_item(object(), public_item, None) is True
+    assert await can_read_audio_item(object(), private_item, teacher) is True
