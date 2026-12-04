@@ -254,24 +254,44 @@ async def remove_card_audio(
 async def create_public_qr_links(
     payload: schemas.CardPublicQRLinkRequest,
     db: AsyncSession = Depends(get_db),
-    _current_user: models.User = Depends(require_teacher_or_admin),
+    current_user: models.User = Depends(require_teacher_or_admin),
 ):
     """Crée des capacités URL opaques et signées pour l'impression de QR codes."""
     try:
-        return await crud_public_card_qr.create_public_qr_links(db, payload.card_pks)
+        return await crud_public_card_qr.create_public_qr_links(db, payload.card_pks, current_user)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/cards/public-qr-links/{qr_link_pk}/revoke")
+async def revoke_public_qr_link(
+    qr_link_pk: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: models.User = Depends(require_permission("content:publish")),
+):
+    """Révoque un QR. Les anciens liens sans créateur sont réservés à l'admin."""
+    try:
+        revoked = await crud_public_card_qr.revoke_public_qr_link(db, qr_link_pk, current_user)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not revoked:
+        raise HTTPException(status_code=404, detail="Lien QR introuvable")
+    return {"detail": "Lien QR révoqué"}
 
 
 @router.get("/public/cards/qr/{token}/{signature}", response_model=schemas.CardPublicQRView)
 async def read_public_qr_card(
     token: str,
     signature: str,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ):
+    response.headers["Cache-Control"] = "no-store"
     card = await crud_public_card_qr.get_public_card_from_qr(db, token, signature)
     if not card:
-        raise HTTPException(status_code=404, detail="Lien QR invalide ou révoqué")
+        raise HTTPException(status_code=404, detail="Lien QR invalide ou révoqué", headers={"Cache-Control": "no-store"})
     return crud_public_card_qr.public_card_payload(card, token, signature)
 
 
@@ -283,12 +303,20 @@ async def read_public_qr_card_audio(
 ):
     card = await crud_public_card_qr.get_public_card_from_qr(db, token, signature)
     if not card or not card.audio:
-        raise HTTPException(status_code=404, detail="Prononciation introuvable")
+        raise HTTPException(
+            status_code=404,
+            detail="Prononciation introuvable",
+            headers={"Cache-Control": "no-store"},
+        )
     try:
         payload, content_type = crud_card_audio._decode_audio_data_uri(card.audio.audio_data), card.audio.content_type
     except crud_card_audio.CardAudioValidationError as exc:
         raise HTTPException(status_code=500, detail="Prononciation invalide") from exc
-    return Response(content=payload, media_type=content_type)
+    return Response(
+        content=payload,
+        media_type=content_type,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/cards/{card_pk}", response_model=schemas.Card)

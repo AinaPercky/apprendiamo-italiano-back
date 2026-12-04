@@ -29,7 +29,7 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install pytest pytest-asyncio
       - name: Run backend security tests
-        run: python -m pytest -q test_security.py test_google_oauth.py test_quiz_session_security.py test_p0_04_access_security.py test_p0_05_permissions.py test_p0_06_user_progress.py test_p0_06_app_identity.py tests/test_sync_outbox_contract.py tests/test_sync_endpoint.py
+        run: python -m pytest -q test_security.py test_google_oauth.py test_quiz_session_security.py test_p0_04_access_security.py test_p0_05_permissions.py test_p0_06_user_progress.py test_p0_06_app_identity.py tests/test_sync_outbox_contract.py tests/test_sync_endpoint.py tests/test_public_card_qr.py
 
       - name: Validate Alembic migration graph has one head
         shell: bash
@@ -38,4 +38,4 @@ jobs:
           printf '%s\n' "$heads"
           count="$(printf '%s\n' "$heads" | grep -c '(head)' || true)"
           test "$count" -eq 1
-          printf '%s\n' "$heads" | grep -q 'p008_studio_app_identity_oauth'
+          printf '%s\n' "$heads" | grep -q 'p008_qr_link_creator'
