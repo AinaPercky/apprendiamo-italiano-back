@@ -7,6 +7,7 @@ from .. import crud_audios, schemas
 from ..database import get_db
 from .. import models
 from ..security import require_teacher_or_admin, get_optional_current_user
+from ..permissions import require_permission
 from ..audio_access import can_read_audio_item
 
 router = APIRouter(
@@ -82,6 +83,36 @@ async def get_audio(
     if item is None or not await can_read_audio_item(db, item, current_user):
         raise HTTPException(status_code=404, detail="Audio not found")
     return crud_audios._serialize_audio_item(item)
+
+@router.post("/{audio_id}/publish", response_model=schemas.AudioItem)
+async def publish_audio(
+    audio_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: models.User = Depends(require_permission("content:publish")),
+):
+    item = await crud_audios.get_audio_item_record(db, audio_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Audio not found")
+    if current_user.role != "admin" and item.created_by != current_user.user_pk:
+        raise HTTPException(status_code=403, detail="Vous ne pouvez publier que vos propres audios")
+    updated = await crud_audios.set_audio_publication(db, item, published=True)
+    return crud_audios._serialize_audio_item(updated)
+
+
+@router.post("/{audio_id}/unpublish", response_model=schemas.AudioItem)
+async def unpublish_audio(
+    audio_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: models.User = Depends(require_permission("content:publish")),
+):
+    item = await crud_audios.get_audio_item_record(db, audio_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Audio not found")
+    if current_user.role != "admin" and item.created_by != current_user.user_pk:
+        raise HTTPException(status_code=403, detail="Vous ne pouvez dépublier que vos propres audios")
+    updated = await crud_audios.set_audio_publication(db, item, published=False)
+    return crud_audios._serialize_audio_item(updated)
+
 
 @router.delete("/{audio_id}")
 async def delete_audio(
