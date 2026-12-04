@@ -50,6 +50,10 @@ async def start_quiz(
     - Message descriptif
     """
     try:
+        deck = await crud_access.get_quiz_accessible_deck(db, current_user, config.deck_pk)
+        if deck is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deck introuvable ou non publié")
+
         access = await crud_access.access_response(db, current_user, "deck", config.deck_pk)
         if not access.allowed:
             raise HTTPException(status_code=402, detail="Un pass actif est requis pour démarrer ce quiz")
@@ -117,6 +121,8 @@ async def start_quiz(
             message=message
         )
         
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -154,9 +160,17 @@ async def record_answer(
     - **is_correct**: True si la réponse est correcte, False sinon
     """
     try:
+        deck = await crud_access.get_quiz_accessible_deck(db, current_user, deck_pk)
+        if deck is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deck introuvable ou non publié")
+
         access = await crud_access.access_response(db, current_user, "deck", deck_pk)
         if not access.allowed:
             raise HTTPException(status_code=402, detail="Un pass actif est requis pour enregistrer cette réponse")
+
+        if not await crud_quiz.card_belongs_to_deck(db, card_pk, deck_pk):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Carte introuvable dans ce deck")
+
         performance = await crud_quiz.update_card_performance(
             db,
             current_user.user_pk,
@@ -167,6 +181,8 @@ async def record_answer(
         
         return schemas.CardPerformanceResponse.model_validate(performance)
         
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

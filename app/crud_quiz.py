@@ -10,7 +10,7 @@ Implémente:
 """
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, func, or_
+from sqlalchemy import select, and_, func, or_, exists
 from sqlalchemy.orm import joinedload
 from . import models
 from .core.anki import anki_review
@@ -18,6 +18,30 @@ from typing import List, Tuple, Optional
 from datetime import datetime
 import json
 import random
+
+
+async def card_belongs_to_deck(
+    db: AsyncSession,
+    card_pk: int,
+    deck_pk: int,
+) -> bool:
+    """Vérifie le lien carte/deck via l'association actuelle ou le champ legacy."""
+    association_exists = exists(
+        select(1).select_from(models.deck_cards).where(
+            and_(
+                models.deck_cards.c.deck_pk == deck_pk,
+                models.deck_cards.c.card_pk == models.Card.card_pk,
+            )
+        )
+    )
+    stmt = select(models.Card.card_pk).where(
+        and_(
+            models.Card.card_pk == card_pk,
+            or_(models.Card.deck_pk == deck_pk, association_exists),
+        )
+    )
+    result = await db.execute(stmt)
+    return result.scalar_one_or_none() is not None
 
 
 # ============================================================================
