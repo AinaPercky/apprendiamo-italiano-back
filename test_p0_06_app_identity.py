@@ -14,7 +14,7 @@ from app.api.endpoints_oauth import (
     authorize_studio,
     exchange_authorization_code,
 )
-from app.security import create_access_token, get_current_studio_user
+from app.security import create_access_token, get_current_active_user, get_current_studio_user
 
 
 class FakeResult:
@@ -303,6 +303,105 @@ async def test_legacy_token_is_accepted_during_compatibility_rollout(monkeypatch
     token = create_access_token({"sub": 12})
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
     assert await get_current_studio_user(credentials=credentials, current_user=user) is user
+
+
+@pytest.mark.asyncio
+async def test_studio_route_always_rejects_token_issued_for_another_app(monkeypatch):
+    monkeypatch.setenv("REQUIRE_STUDIO_APP_TOKEN", "false")
+    user = SimpleNamespace(user_pk=12)
+    token = create_access_token({
+        "sub": 12,
+        "aud": "perckylingua",
+        "client_app": "perckylingua",
+        "token_use": "app_access",
+    })
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    with pytest.raises(HTTPException) as exc:
+        await get_current_studio_user(
+            credentials=credentials,
+            current_user=user,
+            _client_application=None,
+        )
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claims", [
+    {"sub": 12, "aud": "studio", "client_app": "perckylingua", "token_use": "app_access"},
+    {"sub": 12, "aud": "studio", "token_use": "app_access"},
+    {"sub": 12, "aud": "studio", "client_app": "studio"},
+])
+async def test_active_user_rejects_incoherent_application_claims(claims):
+    user = SimpleNamespace(user_pk=12, is_active=True)
+    token = create_access_token(claims)
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    with pytest.raises(HTTPException) as exc:
+        await get_current_active_user(
+            credentials=credentials,
+            current_user=user,
+            _client_application=None,
+        )
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_active_user_rejects_client_header_that_disagrees_with_jwt():
+    user = SimpleNamespace(user_pk=12, is_active=True)
+    token = create_access_token({
+        "sub": 12,
+        "aud": "studio",
+        "client_app": "studio",
+        "token_use": "app_access",
+    })
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    with pytest.raises(HTTPException) as exc:
+        await get_current_active_user(
+            credentials=credentials,
+            current_user=user,
+            _client_application={"code": "perckylingua"},
+        )
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_active_user_accepts_studio_jwt_without_public_app_header():
+    user = SimpleNamespace(user_pk=12, is_active=True)
+    token = create_access_token({
+        "sub": 12,
+        "aud": "studio",
+        "client_app": "studio",
+        "token_use": "app_access",
+    })
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    assert await get_current_active_user(
+        credentials=credentials,
+        current_user=user,
+        _client_application=None,
+    ) is user
+
+
+@pytest.mark.asyncio
+async def test_active_user_keeps_legacy_generic_jwt_compatibility():
+    user = SimpleNamespace(user_pk=12, is_active=True)
+    token = create_access_token({"sub": 12})
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    assert await get_current_active_user(
+        credentials=credentials,
+        current_user=user,
+        _client_application=None,
+    ) is user
+
+
+@pytest.mark.asyncio
+async def test_legacy_jwt_and_public_app_header_remain_compatible():
+    user = SimpleNamespace(user_pk=12, is_active=True)
+    token = create_access_token({"sub": 12})
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    assert await get_current_active_user(
+        credentials=credentials,
+        current_user=user,
+        _client_application={"code": "studio"},
+    ) is user
 
 
 from app.permissions import has_permission, require_permission
