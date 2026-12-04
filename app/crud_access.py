@@ -71,6 +71,26 @@ async def user_has_access(
     return result.scalars().first()
 
 
+async def get_quiz_accessible_deck(
+    db: AsyncSession,
+    user: models.User,
+    deck_pk: int,
+) -> models.Deck | None:
+    """Retourne le deck si l'utilisateur peut le consulter pour un quiz.
+
+    Les administrateurs et professeurs conservent l'accès aux brouillons.
+    Les autres rôles ne peuvent démarrer un quiz que sur un deck publié.
+    """
+    deck = await db.get(models.Deck, deck_pk)
+    if deck is None:
+        return None
+    if user.role in {"admin", "professeur"}:
+        return deck
+    if deck.visibility != "global" or deck.published_at is None:
+        return None
+    return deck
+
+
 async def access_response(
     db: AsyncSession,
     user: models.User,
