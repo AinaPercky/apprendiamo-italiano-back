@@ -4,7 +4,7 @@
 
 La table `oauth_authorization_codes` est explicitement locale à la base qui traite le flux OAuth PKCE. Elle stocke un état d'authentification temporaire et à usage unique, et non une ressource pédagogique ou une donnée métier partagée entre applications.
 
-Elle est donc exclue de la réplication Neon ↔ Supabase dans les deux directions.
+Elle est donc exclue de la réplication Neon ↔ Supabase dans les deux directions. Les deux endpoints PKCE utilisent exclusivement la session Neon primaire : si Neon est indisponible, ils répondent HTTP 503 au lieu de basculer vers Supabase et de séparer les étapes authorize/token sur deux bases.
 
 ## Comportement du backend
 
@@ -22,6 +22,7 @@ La quarantaine est volontairement distincte d'un statut `applied` : elle indique
 - Cette PR ne modifie aucune base et n'appelle aucun endpoint de production.
 - Après fusion et déploiement seulement, le prochain cycle de réconciliation placera les anciens événements OAuth encore `pending` en quarantaine.
 - Les lignes de la table OAuth restent gérées par le flux PKCE normal et leur expiration/nettoyage existant.
+- Pendant une indisponibilité de Neon, le flux OAuth est temporairement indisponible (HTTP 503) ; les autres endpoints conservent leur stratégie de sélection/fallback actuelle.
 
 ## Sécurité
 
