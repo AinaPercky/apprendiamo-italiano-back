@@ -311,7 +311,11 @@ async def read_public_qr_card_audio(
     try:
         payload, content_type = crud_card_audio._decode_audio_data_uri(card.audio.audio_data), card.audio.content_type
     except crud_card_audio.CardAudioValidationError as exc:
-        raise HTTPException(status_code=500, detail="Prononciation invalide") from exc
+        raise HTTPException(
+            status_code=500,
+            detail="Prononciation invalide",
+            headers={"Cache-Control": "no-store"},
+        ) from exc
     return Response(
         content=payload,
         media_type=content_type,
