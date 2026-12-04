@@ -38,6 +38,24 @@ def validate_app_code(code: str) -> str:
     return normalized
 
 
+async def get_active_client_application(db: AsyncSession, code: str) -> dict:
+    """Resolve a signed JWT application identity against the active registry.
+
+    Unlike the optional X-Client-App header resolver, this function is driven
+    by the signed token claim and is therefore required for app-scoped JWTs.
+    """
+    result = await db.execute(
+        select(client_applications).where(client_applications.c.code == code)
+    )
+    row = result.mappings().first()
+    if row is None or not row["is_active"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Application cliente inconnue ou désactivée",
+        )
+    return dict(row)
+
+
 async def get_client_application(
     x_client_app: Optional[str] = Header(default=None, alias="X-Client-App"),
     origin: Optional[str] = Header(default=None),

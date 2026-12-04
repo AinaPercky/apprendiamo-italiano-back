@@ -14,7 +14,7 @@ from app.api.endpoints_oauth import (
     authorize_studio,
     exchange_authorization_code,
 )
-from app.security import create_access_token, get_current_active_user, get_current_studio_user
+from app.security import create_access_token, get_current_active_user, get_current_studio_user, get_current_user
 
 
 class FakeResult:
@@ -537,3 +537,65 @@ def test_local_database_target_keeps_existing_default():
     assert primary == default
     assert secondary is None
     assert isolated_preview is False
+
+
+
+def registered_client(code="studio", is_active=True):
+    return {
+        "code": code,
+        "is_active": is_active,
+        "client_type": "public_web",
+        "allowed_origins": '["https://bella-design-lab.vercel.app"]',
+        "allowed_redirect_uris": '["https://bella-design-lab.vercel.app/oauth/callback"]',
+    }
+
+
+@pytest.mark.asyncio
+async def test_app_scoped_jwt_requires_active_registered_application():
+    user = SimpleNamespace(user_pk=12, is_active=True)
+    token = create_access_token({
+        "sub": 12,
+        "aud": "studio",
+        "client_app": "studio",
+        "token_use": "app_access",
+    })
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    db = FakeDatabase(registered_client("studio"), user)
+
+    authenticated = await get_current_user(credentials=credentials, db=db)
+
+    assert authenticated is user
+    assert len(db.statements) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registry_row", [None, registered_client("studio", is_active=False)])
+async def test_app_scoped_jwt_rejected_when_application_missing_or_disabled(registry_row):
+    token = create_access_token({
+        "sub": 12,
+        "aud": "studio",
+        "client_app": "studio",
+        "token_use": "app_access",
+    })
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    db = FakeDatabase(registry_row)
+
+    with pytest.raises(HTTPException) as exc:
+        await get_current_user(credentials=credentials, db=db)
+
+    assert exc.value.status_code == 403
+    assert len(db.statements) == 1
+
+
+@pytest.mark.asyncio
+async def test_legacy_jwt_does_not_require_client_application_registry_entry():
+    user = SimpleNamespace(user_pk=12, is_active=True)
+    token = create_access_token({"sub": 12})
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    db = FakeDatabase(user)
+
+    authenticated = await get_current_user(credentials=credentials, db=db)
+
+    assert authenticated is user
+    # Only the user lookup is executed; legacy JWTs are not assigned an app identity.
+    assert len(db.statements) == 1

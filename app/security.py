@@ -11,7 +11,11 @@ from sqlalchemy import select
 
 from .database import get_db
 from . import models
-from .client_applications import get_client_application, validate_app_code
+from .client_applications import (
+    get_active_client_application,
+    get_client_application,
+    validate_app_code,
+)
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -149,6 +153,9 @@ async def get_current_user(
 ) -> models.User:
     """Récupère l'utilisateur à partir du token Bearer."""
     payload = verify_token(credentials.credentials)
+    token_application = _application_identity_from_payload(payload)
+    if token_application is not None:
+        await get_active_client_application(db, token_application)
     sub = payload.get("sub")
     if not sub:
         raise HTTPException(
