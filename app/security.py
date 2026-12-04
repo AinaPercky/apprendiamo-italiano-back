@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from .database import get_db
 from . import models
-from .client_applications import get_client_application
+from .client_applications import get_client_application, validate_app_code
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -88,6 +88,61 @@ def verify_token(token: str) -> dict:
     return payload
 
 
+def _application_identity_from_payload(payload: dict) -> Optional[str]:
+    """Return a coherent application identity, while allowing legacy user JWTs.
+
+    Application-scoped JWTs must carry matching aud/client_app claims and the
+    explicit access-token markers. A generic legacy JWT has neither claim and
+    remains accepted during the compatibility rollout.
+    """
+    audience = payload.get("aud")
+    client_app = payload.get("client_app")
+    if audience is None and client_app is None:
+        return None
+
+    if (
+        not isinstance(audience, str)
+        or not isinstance(client_app, str)
+        or audience != client_app
+        or payload.get("type") != "access"
+        or payload.get("token_use") != "app_access"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Identité applicative du jeton invalide",
+        )
+
+    try:
+        normalized_code = validate_app_code(client_app)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Identité applicative du jeton invalide",
+        ) from exc
+    if normalized_code != client_app:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Identité applicative du jeton invalide",
+        )
+    return client_app
+
+
+def _ensure_client_application_matches(
+    token_application: Optional[str],
+    client_application: Optional[dict],
+) -> None:
+    """An optional public app header may confirm, but never replace, JWT identity."""
+    if (
+        token_application
+        and isinstance(client_application, dict)
+        and client_application.get("code") != token_application
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="L'application déclarée ne correspond pas au jeton",
+        )
+
+
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: AsyncSession = Depends(get_db),
@@ -125,21 +180,23 @@ async def get_current_user(
 async def get_current_studio_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     current_user: models.User = Depends(get_current_user),
+    _client_application: Optional[dict] = Depends(get_client_application),
 ) -> models.User:
-    """Require a signed access token explicitly issued for the central Studio."""
-    # Roll out enforcement only after the Studio frontend has completed its PKCE migration.
-    # Set REQUIRE_STUDIO_APP_TOKEN=true to reject legacy generic user tokens on Studio activity routes.
-    enforcement = os.getenv("REQUIRE_STUDIO_APP_TOKEN", "false").strip().lower()
-    if enforcement not in {"1", "true", "yes", "on"}:
-        return current_user
-
+    """Require Studio identity when present; optionally enforce it for legacy JWTs."""
     payload = verify_token(credentials.credentials)
-    if (
-        payload.get("type") != "access"
-        or payload.get("token_use") != "app_access"
-        or payload.get("aud") != "studio"
-        or payload.get("client_app") != "studio"
-    ):
+    token_application = _application_identity_from_payload(payload)
+    _ensure_client_application_matches(token_application, _client_application)
+
+    # Compatibility mode accepts old generic user JWTs, but never accepts a
+    # token explicitly issued for a different application on Studio routes.
+    if token_application and token_application != "studio":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Un jeton d'accès destiné au Studio est requis",
+        )
+
+    enforcement = os.getenv("REQUIRE_STUDIO_APP_TOKEN", "false").strip().lower()
+    if enforcement in {"1", "true", "yes", "on"} and token_application != "studio":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Un jeton d'accès destiné au Studio est requis",
@@ -163,14 +220,19 @@ ROLE_ETUDIANT = "etudiant"
 
 
 async def get_current_active_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
     current_user: models.User = Depends(get_current_user),
     _client_application: Optional[dict] = Depends(get_client_application),
 ) -> models.User:
-    """Vérifie le compte et valide l'identifiant applicatif optionnel.
+    """Validate the optional app identifier against signed JWT application claims.
 
-    L'absence de X-Client-App reste autorisée pour préserver les clients existants.
-    L'identifiant enregistré ne confère aucun privilège supplémentaire.
+    Missing X-Client-App and legacy generic JWTs remain compatible. The header
+    is never an authentication factor and cannot grant permissions.
     """
+    payload = verify_token(credentials.credentials)
+    token_application = _application_identity_from_payload(payload)
+    _ensure_client_application_matches(token_application, _client_application)
+
     if not current_user.is_active:
         raise HTTPException(status_code=400, detail="Utilisateur inactif")
     return current_user
