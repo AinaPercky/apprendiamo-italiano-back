@@ -7,6 +7,7 @@ from typing import List
 from .. import crud_access, crud_cards, crud_decks, crud_card_audio, crud_public_card_qr, schemas
 from ..database import get_db
 from ..security import get_current_active_user, get_current_studio_user, require_teacher_or_admin
+from ..permissions import require_permission
 from .. import models
 
 router = APIRouter(
@@ -54,6 +55,34 @@ async def read_deck(
         if not access.allowed:
             deck.cards = []
     return deck
+
+@router.post("/decks/{deck_pk}/publish", response_model=schemas.DeckSimple)
+async def publish_deck(
+    deck_pk: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: models.User = Depends(require_permission("content:publish")),
+):
+    deck = await crud_cards.get_deck(db, deck_pk)
+    if deck is None:
+        raise HTTPException(status_code=404, detail="Deck not found")
+    if current_user.role != "admin" and deck.created_by != current_user.user_pk:
+        raise HTTPException(status_code=403, detail="Vous ne pouvez publier que vos propres decks")
+    return await crud_cards.set_deck_publication(db, deck, published=True)
+
+
+@router.post("/decks/{deck_pk}/unpublish", response_model=schemas.DeckSimple)
+async def unpublish_deck(
+    deck_pk: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: models.User = Depends(require_permission("content:publish")),
+):
+    deck = await crud_cards.get_deck(db, deck_pk)
+    if deck is None:
+        raise HTTPException(status_code=404, detail="Deck not found")
+    if current_user.role != "admin" and deck.created_by != current_user.user_pk:
+        raise HTTPException(status_code=403, detail="Vous ne pouvez dépublier que vos propres decks")
+    return await crud_cards.set_deck_publication(db, deck, published=False)
+
 
 @router.delete("/decks/{deck_pk}")
 async def delete_deck(

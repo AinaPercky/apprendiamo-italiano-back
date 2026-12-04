@@ -75,6 +75,26 @@ async def get_deck(db: AsyncSession, deck_pk: int) -> Optional[models.Deck]:
     return result.unique().scalar_one_or_none()
 
 
+async def set_deck_publication(
+    db: AsyncSession,
+    deck: models.Deck,
+    published: bool,
+) -> models.Deck:
+    """Publie ou dépublie un deck sans supprimer ni modifier ses associations."""
+    if published:
+        if deck.visibility != "global" or deck.published_at is None:
+            deck.visibility = "global"
+            deck.published_at = datetime.now(timezone.utc)
+    else:
+        if deck.visibility != "private" or deck.published_at is not None:
+            deck.visibility = "private"
+            deck.published_at = None
+
+    await db.commit()
+    await db.refresh(deck)
+    return deck
+
+
 # ==================== UTILS ====================
 
 def url_to_base64(url: str) -> Optional[str]:
