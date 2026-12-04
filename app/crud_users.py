@@ -6,6 +6,14 @@ from .security import hash_password, verify_password
 from datetime import datetime
 
 
+async def card_exists(db: AsyncSession, card_pk: int) -> bool:
+    """Vérifie l'existence d'une carte pour les anciens scores sans deck."""
+    result = await db.execute(
+        select(models.Card.card_pk).where(models.Card.card_pk == card_pk)
+    )
+    return result.scalar_one_or_none() is not None
+
+
 # ============================================================================
 # OPÉRATIONS UTILISATEUR
 # ============================================================================
