@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import HTTPException
@@ -161,7 +161,12 @@ def _serialize_audio_item(audio_item: models.AudioItem) -> schemas.AudioItem:
         category=audio_item.category,
         language=audio_item.language,
         ipa=audio_item.ipa,
+        description=audio_item.description,
         audio_url=_audio_url(audio_item),
+        created_by=audio_item.created_by,
+        deck_pk=audio_item.deck_pk,
+        visibility=audio_item.visibility,
+        published_at=audio_item.published_at,
     )
 
 
@@ -213,6 +218,26 @@ async def create_audio_item(
     await db.refresh(audio_item)
 
     return _serialize_audio_item(audio_item)
+
+
+async def set_audio_publication(
+    db: AsyncSession,
+    audio_item: models.AudioItem,
+    published: bool,
+) -> models.AudioItem:
+    """Publie ou dépublie un audio sans toucher à son fichier ni à ses métadonnées."""
+    if published:
+        if audio_item.visibility != "global" or audio_item.published_at is None:
+            audio_item.visibility = "global"
+            audio_item.published_at = datetime.now(timezone.utc)
+    else:
+        if audio_item.visibility != "private" or audio_item.published_at is not None:
+            audio_item.visibility = "private"
+            audio_item.published_at = None
+
+    await db.commit()
+    await db.refresh(audio_item)
+    return audio_item
 
 
 async def get_audio_item_record(db: AsyncSession, audio_id: int) -> Optional[models.AudioItem]:
