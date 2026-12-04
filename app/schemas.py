@@ -215,12 +215,12 @@ class TokenResponse(BaseModel):
 class UserScoreBase(BaseModel):
     score: int = Field(..., ge=0, le=100)
     is_correct: bool
-    time_spent: Optional[int] = None
+    time_spent: Optional[int] = Field(default=None, ge=0)
 
 
 class UserScoreCreate(UserScoreBase):
-    deck_pk: Optional[int] = None
-    card_pk: Optional[int] = None
+    deck_pk: Optional[int] = Field(default=None, gt=0)
+    card_pk: Optional[int] = Field(default=None, gt=0)
     quiz_type: Literal["frappe", "association", "qcm", "classique"] = "classique"
 
 
