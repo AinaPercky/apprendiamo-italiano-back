@@ -197,6 +197,8 @@ async def test_student_card_remains_accessible_through_another_published_deck(mo
     class FakeDB:
         async def execute(self, _query):
             return ScalarResult()
+        async def get(self, _model, _pk):
+            return None
 
     async def access(_db, _user, _kind, deck_id):
         return SimpleNamespace(allowed=(deck_id == 8))
