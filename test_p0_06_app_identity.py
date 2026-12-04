@@ -306,6 +306,24 @@ async def test_legacy_token_is_accepted_during_compatibility_rollout(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_studio_dependency_rejects_studio_token_after_application_deactivation(monkeypatch):
+    monkeypatch.setenv("REQUIRE_STUDIO_APP_TOKEN", "true")
+    user = SimpleNamespace(user_pk=12)
+    token = create_access_token({
+        "sub": 12, "aud": "studio", "client_app": "studio",
+        "token_use": "app_access",
+    })
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    with pytest.raises(HTTPException) as exc:
+        await get_current_studio_user(
+            credentials=credentials,
+            current_user=user,
+            db=FakeDatabase(studio_client(is_active=False)),
+        )
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
 async def test_studio_route_always_rejects_token_issued_for_another_app(monkeypatch):
     monkeypatch.setenv("REQUIRE_STUDIO_APP_TOKEN", "false")
     user = SimpleNamespace(user_pk=12)
