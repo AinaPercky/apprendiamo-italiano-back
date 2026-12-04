@@ -285,13 +285,13 @@ async def revoke_public_qr_link(
 async def read_public_qr_card(
     token: str,
     signature: str,
+    response: Response,
     db: AsyncSession = Depends(get_db),
-    response: Response = None,
 ):
+    response.headers["Cache-Control"] = "no-store"
     card = await crud_public_card_qr.get_public_card_from_qr(db, token, signature)
     if not card:
         raise HTTPException(status_code=404, detail="Lien QR invalide ou révoqué", headers={"Cache-Control": "no-store"})
-    response.headers["Cache-Control"] = "no-store"
     return crud_public_card_qr.public_card_payload(card, token, signature)
 
 
@@ -303,7 +303,11 @@ async def read_public_qr_card_audio(
 ):
     card = await crud_public_card_qr.get_public_card_from_qr(db, token, signature)
     if not card or not card.audio:
-        raise HTTPException(status_code=404, detail="Prononciation introuvable")
+        raise HTTPException(
+            status_code=404,
+            detail="Prononciation introuvable",
+            headers={"Cache-Control": "no-store"},
+        )
     try:
         payload, content_type = crud_card_audio._decode_audio_data_uri(card.audio.audio_data), card.audio.content_type
     except crud_card_audio.CardAudioValidationError as exc:
