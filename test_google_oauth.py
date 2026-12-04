@@ -189,3 +189,54 @@ async def test_existing_local_account_is_not_linked_by_email():
         await create_or_update_google_user(db, identity)
 
     assert db.committed is False
+
+
+@pytest.mark.asyncio
+async def test_pkce_database_dependency_fails_closed_when_neon_is_unavailable(monkeypatch):
+    from fastapi import HTTPException
+    from app.api import endpoints_oauth
+
+    async def primary_unavailable(target):
+        assert target is endpoints_oauth.engine
+        return False
+
+    monkeypatch.setattr(endpoints_oauth, "_healthy", primary_unavailable)
+    dependency = endpoints_oauth.get_oauth_db()
+
+    with pytest.raises(HTTPException) as error:
+        await anext(dependency)
+
+    assert error.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_pkce_database_dependency_uses_primary_session_only(monkeypatch):
+    from app.api import endpoints_oauth
+
+    class FakeSession:
+        pass
+
+    session = FakeSession()
+    lifecycle = {"entered": False, "closed": False}
+
+    class FakeSessionContext:
+        async def __aenter__(self):
+            lifecycle["entered"] = True
+            return session
+
+        async def __aexit__(self, *_args):
+            lifecycle["closed"] = True
+
+    async def primary_available(target):
+        assert target is endpoints_oauth.engine
+        return True
+
+    monkeypatch.setattr(endpoints_oauth, "_healthy", primary_available)
+    monkeypatch.setattr(endpoints_oauth, "SessionLocal", lambda: FakeSessionContext())
+    dependency = endpoints_oauth.get_oauth_db()
+
+    yielded = await anext(dependency)
+    assert yielded is session
+    await dependency.aclose()
+
+    assert lifecycle == {"entered": True, "closed": True}
