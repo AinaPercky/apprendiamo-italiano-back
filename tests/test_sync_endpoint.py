@@ -105,6 +105,9 @@ async def test_reconcile_claim_query_caps_configured_batch_size(monkeypatch):
         def mappings(self):
             return self
 
+        def scalars(self):
+            return self
+
         def all(self):
             return []
 
