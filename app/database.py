@@ -643,6 +643,36 @@ def _retry_delay_seconds(attempt: int, base_seconds: int = 5, max_seconds: int =
     return random.uniform(exponential * 0.8, exponential * 1.2)
 
 
+async def _quarantine_non_replicable_pending_events(source_session: AsyncSession, source_name: str) -> int:
+    """Preserve but stop retrying pending events for intentionally local tables."""
+    if not NON_REPLICATED_TABLES:
+        return 0
+    result = await source_session.execute(
+        update(sync_outbox)
+        .where(
+            sync_outbox.c.source_db == source_name,
+            sync_outbox.c.status == "pending",
+            sync_outbox.c.table_name.in_(NON_REPLICATED_TABLES),
+        )
+        .values(
+            status="quarantined",
+            last_error=NON_REPLICATED_EVENT_REASON,
+            locked_at=None,
+            locked_by=None,
+        )
+        .returning(sync_outbox.c.event_id)
+    )
+    event_ids = result.scalars().all()
+    if event_ids:
+        await source_session.commit()
+        logger.warning(
+            "%s événement(s) de tables sensibles exclus placés en quarantaine (%s)",
+            len(event_ids),
+            source_name,
+        )
+    return len(event_ids)
+
+
 async def _replicate_pending(source_session: AsyncSession, target_session: AsyncSession, source_name: str):
     """Réserve des événements avec lease, puis les applique avec reprise bornée."""
     now = datetime.now().astimezone()
@@ -663,33 +693,7 @@ async def _replicate_pending(source_session: AsyncSession, target_session: Async
         .values(status="pending", locked_at=None, locked_by=None)
     )
     await source_session.commit()
-
-    # Older deployments may have already journaled rows from a table that is
-    # now explicitly excluded. Preserve those payloads for audit, but quarantine
-    # them instead of retrying an operation that must never reach the mirror.
-    quarantined_result = await source_session.execute(
-        update(sync_outbox)
-        .where(
-            sync_outbox.c.source_db == source_name,
-            sync_outbox.c.status == "pending",
-            sync_outbox.c.table_name.in_(NON_REPLICATED_TABLES),
-        )
-        .values(
-            status="quarantined",
-            last_error=NON_REPLICATED_EVENT_REASON,
-            locked_at=None,
-            locked_by=None,
-        )
-        .returning(sync_outbox.c.event_id)
-    )
-    quarantined_event_ids = quarantined_result.scalars().all()
-    if quarantined_event_ids:
-        await source_session.commit()
-        logger.warning(
-            "%s événement(s) de tables sensibles exclus placés en quarantaine (%s)",
-            len(quarantined_event_ids),
-            source_name,
-        )
+    await _quarantine_non_replicable_pending_events(source_session, source_name)
 
     claim = (
         select(sync_outbox)
