@@ -108,6 +108,7 @@ class CardPublicQRLinkRequest(BaseModel):
 
 
 class CardPublicQRLink(BaseModel):
+    qr_link_pk: int
     card_pk: int
     token: str
     signature: str

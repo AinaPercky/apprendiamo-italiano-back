@@ -140,6 +140,12 @@ class CardPublicQRLink(Base):
     token_hash = Column(String(64), nullable=False, unique=True, index=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
     revoked_at = Column(DateTime(timezone=True), nullable=True)
+    created_by = Column(
+        Integer,
+        ForeignKey("users.user_pk", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
 
     card = relationship("Card")
 
