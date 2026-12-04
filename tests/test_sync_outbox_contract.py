@@ -5,7 +5,8 @@ import json
 import pytest
 from sqlalchemy import Column, Integer, MetaData, String, Table, delete, insert, update
 
-from app.database import (Base, DualWriteSession, _apply_event, _retry_delay_seconds, _is_supabase_transaction_pooler_url, _normalize_db_url, _sync_conflict_id, _quarantine_sync_conflict, sync_conflicts)
+from app.database import (Base, DualWriteSession, _apply_event, _retry_delay_seconds, _is_supabase_transaction_pooler_url, _normalize_db_url, _sync_conflict_id, _quarantine_sync_conflict, _quarantine_non_replicable_pending_events, NON_REPLICATED_EVENT_REASON, sync_conflicts)
+from app.models import OAuthAuthorizationCode
 
 
 class FrozenFakeResult:
@@ -35,6 +36,14 @@ class FakeActiveSession:
         self.rows = rows
         self.dirty = []
         self.executed = []
+        self.added = []
+        self.deleted = []
+
+    def add(self, instance, _warn=True):
+        self.added.append(instance)
+
+    async def delete(self, instance):
+        self.deleted.append(instance)
 
     async def execute(self, statement, params=None, **kwargs):
         self.executed.append(statement)
@@ -120,6 +129,142 @@ async def test_existing_returning_columns_are_not_duplicated():
     assert {column.name for column in returned_columns} == {"id", "front"}
     assert result.mappings().all() == [{"id": 9, "front": "ciao"}]
     assert json.loads(session._mutations[0][1]["pk_json"]) == {"id": 9}
+
+
+@pytest.mark.asyncio
+async def test_oauth_authorization_code_core_dml_executes_locally_without_outbox_event():
+    table = OAuthAuthorizationCode.__table__
+    row = {
+        "code_pk": 17,
+        "code_hash": "a" * 64,
+        "user_pk": 3,
+        "client_code": "studio",
+        "redirect_uri": "https://studio.example/oauth/callback",
+        "code_challenge": "challenge",
+        "expires_at": "2026-12-04T12:00:00+00:00",
+        "consumed_at": None,
+        "created_at": "2026-12-04T11:58:00+00:00",
+    }
+    active = FakeActiveSession([row])
+    session = DualWriteSession(active, None, "neon")
+
+    statement = insert(table).values(**row)
+    await session.execute(statement)
+
+    assert len(active.executed) == 1
+    assert active.executed[0] is statement
+    assert not statement._returning
+    assert session._mutations == []
+
+
+@pytest.mark.asyncio
+async def test_oauth_authorization_code_orm_add_and_delete_are_not_journaled():
+    active = FakeActiveSession([])
+    session = DualWriteSession(active, None, "neon")
+    instance = OAuthAuthorizationCode(
+        code_hash="b" * 64,
+        user_pk=3,
+        client_code="studio",
+        redirect_uri="https://studio.example/oauth/callback",
+        code_challenge="challenge",
+    )
+
+    session.add(instance)
+    await session.delete(instance)
+
+    assert active.added == [instance]
+    assert active.deleted == [instance]
+    assert session._mutations == []
+
+
+def test_dirty_oauth_authorization_code_is_not_queued_for_replication():
+    active = FakeActiveSession([])
+    session = DualWriteSession(active, None, "neon")
+    instance = OAuthAuthorizationCode(
+        code_hash="d" * 64,
+        user_pk=3,
+        client_code="studio",
+        redirect_uri="https://studio.example/oauth/callback",
+        code_challenge="challenge",
+    )
+    active.dirty.append(instance)
+
+    session._queue_dirty_objects()
+
+    assert session._mutations == []
+    assert id(instance) in session._queued_dirty_ids
+
+
+@pytest.mark.asyncio
+async def test_replay_rejects_oauth_authorization_codes_before_target_sql():
+    target = FakeTargetSession()
+    event = _replication_event(
+        "oauth_authorization_codes",
+        {"code_pk": 17, "code_hash": "c" * 64},
+        {"code_pk": 17},
+    )
+
+    with pytest.raises(ValueError, match="Table exclue du périmètre de réplication"):
+        await _apply_event(target, event)
+
+    assert target.executed == []
+
+
+class FakeScalarResult:
+    def __init__(self, values):
+        self.values = values
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return list(self.values)
+
+
+class FakeQuarantineSession:
+    def __init__(self, event_ids):
+        self.event_ids = event_ids
+        self.executed = []
+        self.commits = 0
+
+    async def execute(self, statement):
+        self.executed.append(statement)
+        return FakeScalarResult(self.event_ids)
+
+    async def commit(self):
+        self.commits += 1
+
+
+@pytest.mark.asyncio
+async def test_pending_oauth_outbox_events_are_quarantined_without_deletion():
+    source = FakeQuarantineSession(["oauth-event-1", "oauth-event-2"])
+
+    count = await _quarantine_non_replicable_pending_events(source, "neon")
+
+    assert count == 2
+    assert source.commits == 1
+    assert len(source.executed) == 1
+    statement = source.executed[0]
+    assert getattr(statement.table, "name", None) == "sync_outbox"
+    params = statement.compile().params
+    assert "quarantined" in params.values()
+    assert NON_REPLICATED_EVENT_REASON in params.values()
+    assert any(
+        "oauth_authorization_codes" in value
+        for value in params.values()
+        if isinstance(value, (tuple, list, set, frozenset))
+    )
+    assert "DELETE" not in str(statement).upper()
+
+
+@pytest.mark.asyncio
+async def test_quarantine_does_not_commit_when_no_excluded_events_are_pending():
+    source = FakeQuarantineSession([])
+
+    count = await _quarantine_non_replicable_pending_events(source, "supabase")
+
+    assert count == 0
+    assert source.commits == 0
 
 
 class FakeTargetResult:

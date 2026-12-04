@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
 from ..client_applications import client_applications, validate_app_code
-from ..database import get_db
+from ..database import SessionLocal, _healthy, engine
 from ..security import create_access_token, verify_token
 
 router = APIRouter(prefix="/api/oauth", tags=["application identity"])
@@ -29,6 +29,22 @@ STATE_RE = re.compile(r"^[A-Za-z0-9._~-]{16,256}$")
 PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 AUTH_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 CODE_TTL_SECONDS = 90
+
+
+async def get_oauth_db():
+    """Use Neon as the sole authority for short-lived PKCE authorization state.
+
+    Falling back to Supabase here could split the authorize/token exchange
+    across databases because OAuth authorization codes are intentionally not
+    replicated. Fail closed with 503 while the primary database is unavailable.
+    """
+    if not await _healthy(engine):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Flux OAuth temporairement indisponible",
+        )
+    async with SessionLocal() as session:
+        yield session
 
 
 def _pkce_challenge(verifier: str) -> str:
@@ -56,7 +72,7 @@ async def authorize_studio(
     code_challenge_method: str = Form(...),
     state: str = Form(...),
     origin: str | None = Header(default=None),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_oauth_db),
 ):
     if not origin or code_challenge_method != "S256":
         raise HTTPException(status_code=400, detail="Requête OAuth invalide")
@@ -119,7 +135,7 @@ async def exchange_authorization_code(
     client_id: str = Form(...),
     redirect_uri: str = Form(...),
     code_verifier: str = Form(...),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_oauth_db),
 ):
     if grant_type != "authorization_code" or not AUTH_CODE_RE.fullmatch(code) or not PKCE_VERIFIER_RE.fullmatch(code_verifier):
         raise HTTPException(status_code=400, detail="Échange OAuth invalide")

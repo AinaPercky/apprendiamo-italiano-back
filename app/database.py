@@ -17,6 +17,15 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 logger = logging.getLogger(__name__)
 
+# Short-lived authentication state is deliberately local to the identity
+# provider database; it is not pedagogical/business data and must not be mirrored.
+NON_REPLICATED_TABLES = frozenset({"oauth_authorization_codes"})
+NON_REPLICATED_EVENT_REASON = "Replication disabled for sensitive transient table"
+
+
+def _is_non_replicated_table(table_name: str | None) -> bool:
+    return table_name in NON_REPLICATED_TABLES
+
 
 def _is_supabase_transaction_pooler_url(url: str) -> bool:
     """Détecte le pooler Supabase partagé en mode transaction (port 6543)."""
@@ -328,13 +337,22 @@ class DualWriteSession:
         for obj in list(self._active.dirty):
             object_id = id(obj)
             if object_id not in self._queued_dirty_ids:
+                table_name = sa_inspect(obj).mapper.local_table.name
+                if _is_non_replicated_table(table_name):
+                    self._queued_dirty_ids.add(object_id)
+                    continue
                 self._mutations.append(("object", obj, "upsert"))
                 self._queued_dirty_ids.add(object_id)
 
     def add(self, instance, _warn=True):
         self._active.add(instance, _warn=_warn)
+        object_id = id(instance)
+        table_name = sa_inspect(instance).mapper.local_table.name
+        if _is_non_replicated_table(table_name):
+            self._queued_dirty_ids.add(object_id)
+            return
         self._mutations.append(("object", instance, "upsert"))
-        self._queued_dirty_ids.add(id(instance))
+        self._queued_dirty_ids.add(object_id)
 
     def add_all(self, instances):
         for instance in instances:
@@ -342,8 +360,13 @@ class DualWriteSession:
 
     async def delete(self, instance):
         await self._active.delete(instance)
+        object_id = id(instance)
+        table_name = sa_inspect(instance).mapper.local_table.name
+        if _is_non_replicated_table(table_name):
+            self._queued_dirty_ids.add(object_id)
+            return
         self._mutations.append(("object", instance, "delete"))
-        self._queued_dirty_ids.add(id(instance))
+        self._queued_dirty_ids.add(object_id)
 
     async def execute(self, statement, params=None, *, execution_options=None, bind_arguments=None, **kwargs):
         if not REPLICATION_ENABLED:
@@ -371,6 +394,16 @@ class DualWriteSession:
         table = getattr(statement, "table", None)
         if table is None or not table.primary_key.columns:
             raise ValueError("DML non réplicable: table ou clé primaire introuvable")
+        if _is_non_replicated_table(table.name):
+            # Execute the local authentication transaction normally, but never
+            # copy one-time authorization state into the secondary database.
+            return await self._active.execute(
+                statement,
+                params,
+                execution_options=execution_options,
+                bind_arguments=bind_arguments,
+                **kwargs,
+            )
 
         # The outbox stores row-level facts, never executable SQL. RETURNING
         # supplies the exact affected rows, including composite primary keys.
@@ -524,6 +557,8 @@ async def _apply_event(session: AsyncSession, event: dict):
     event_id ne réapplique donc pas la mutation.
     """
     table_name = event.get("table_name")
+    if _is_non_replicated_table(table_name):
+        raise ValueError(f"Table exclue du périmètre de réplication: {table_name!r}")
     table = Base.metadata.tables.get(table_name)
     if table is None:
         raise LookupError(f"Table de réplication inconnue dans les métadonnées: {table_name!r}")
@@ -608,6 +643,36 @@ def _retry_delay_seconds(attempt: int, base_seconds: int = 5, max_seconds: int =
     return random.uniform(exponential * 0.8, exponential * 1.2)
 
 
+async def _quarantine_non_replicable_pending_events(source_session: AsyncSession, source_name: str) -> int:
+    """Preserve but stop retrying pending events for intentionally local tables."""
+    if not NON_REPLICATED_TABLES:
+        return 0
+    result = await source_session.execute(
+        update(sync_outbox)
+        .where(
+            sync_outbox.c.source_db == source_name,
+            sync_outbox.c.status == "pending",
+            sync_outbox.c.table_name.in_(NON_REPLICATED_TABLES),
+        )
+        .values(
+            status="quarantined",
+            last_error=NON_REPLICATED_EVENT_REASON,
+            locked_at=None,
+            locked_by=None,
+        )
+        .returning(sync_outbox.c.event_id)
+    )
+    event_ids = result.scalars().all()
+    if event_ids:
+        await source_session.commit()
+        logger.warning(
+            "%s événement(s) de tables sensibles exclus placés en quarantaine (%s)",
+            len(event_ids),
+            source_name,
+        )
+    return len(event_ids)
+
+
 async def _replicate_pending(source_session: AsyncSession, target_session: AsyncSession, source_name: str):
     """Réserve des événements avec lease, puis les applique avec reprise bornée."""
     now = datetime.now().astimezone()
@@ -628,12 +693,14 @@ async def _replicate_pending(source_session: AsyncSession, target_session: Async
         .values(status="pending", locked_at=None, locked_by=None)
     )
     await source_session.commit()
+    await _quarantine_non_replicable_pending_events(source_session, source_name)
 
     claim = (
         select(sync_outbox)
         .where(
             sync_outbox.c.source_db == source_name,
             sync_outbox.c.status == "pending",
+            ~sync_outbox.c.table_name.in_(NON_REPLICATED_TABLES),
             sync_outbox.c.available_at <= now,
         )
         .order_by(sync_outbox.c.created_at, sync_outbox.c.event_id)
