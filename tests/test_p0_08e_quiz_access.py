@@ -30,16 +30,11 @@ class FakeDatabase:
         return ScalarResult(self.value)
 
 
-def test_quiz_card_membership_query_supports_many_to_many_and_legacy_link():
+@pytest.mark.asyncio
+async def test_quiz_card_membership_query_supports_many_to_many_and_legacy_link():
     db = FakeDatabase(value=17)
 
-    assert pytest.mark.asyncio
-
-    async def run():
-        assert await crud_quiz.card_belongs_to_deck(db, card_pk=17, deck_pk=8) is True
-
-    import asyncio
-    asyncio.run(run())
+    assert await crud_quiz.card_belongs_to_deck(db, card_pk=17, deck_pk=8) is True
     sql = str(db.statement.compile(dialect=postgresql.dialect()))
     assert "cards.deck_pk" in sql
     assert "deck_cards.deck_pk" in sql
