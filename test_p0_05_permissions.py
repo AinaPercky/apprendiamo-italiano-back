@@ -23,6 +23,17 @@ def test_student_cannot_write_reference_content():
 def test_teacher_keeps_existing_content_write_role():
     assert has_permission(SimpleNamespace(role="professeur"), "content:update")
 
+def test_admin_can_publish_reference_content():
+    assert has_permission(SimpleNamespace(role="admin"), "content:publish")
+
+
+def test_teacher_can_publish_reference_content():
+    assert has_permission(SimpleNamespace(role="professeur"), "content:publish")
+
+
+def test_student_cannot_publish_reference_content():
+    assert not has_permission(SimpleNamespace(role="etudiant"), "content:publish")
+
 
 def test_unknown_role_receives_no_permissions():
     assert not has_permission(SimpleNamespace(role="perckyl_ingua"), "content:update")

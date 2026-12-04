@@ -21,6 +21,7 @@ ROLE_PERMISSIONS = {
     }),
     ROLE_TEACHER: frozenset({
         "content:read", "content:create", "content:update", "content:delete",
+        "content:publish",
         "activity:read:own", "activity:write",
     }),
     ROLE_STUDENT: frozenset({
