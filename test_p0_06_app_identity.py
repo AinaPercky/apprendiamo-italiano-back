@@ -277,7 +277,7 @@ async def test_studio_dependency_accepts_only_studio_scoped_access_token(monkeyp
         "sub": 12, "aud": "studio", "client_app": "studio", "token_use": "app_access"
     })
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
-    assert await get_current_studio_user(credentials=credentials, current_user=user) is user
+    assert await get_current_studio_user(credentials=credentials, current_user=user, db=FakeDatabase(studio_client())) is user
 
 
 @pytest.mark.asyncio
@@ -377,6 +377,53 @@ async def test_active_user_accepts_studio_jwt_without_public_app_header():
         credentials=credentials,
         current_user=user,
         _client_application=None,
+        db=FakeDatabase(studio_client()),
+    ) is user
+
+
+@pytest.mark.asyncio
+async def test_active_user_rejects_application_missing_from_registry():
+    user = SimpleNamespace(user_pk=12, is_active=True)
+    token = create_access_token({
+        "sub": 12, "aud": "perckylingua", "client_app": "perckylingua",
+        "token_use": "app_access",
+    })
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    with pytest.raises(HTTPException) as exc:
+        await get_current_active_user(
+            credentials=credentials, current_user=user, _client_application=None,
+            db=FakeDatabase(None),
+        )
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_active_user_rejects_application_disabled_after_token_issuance():
+    user = SimpleNamespace(user_pk=12, is_active=True)
+    token = create_access_token({
+        "sub": 12, "aud": "perckylingua", "client_app": "perckylingua",
+        "token_use": "app_access",
+    })
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    with pytest.raises(HTTPException) as exc:
+        await get_current_active_user(
+            credentials=credentials, current_user=user, _client_application=None,
+            db=FakeDatabase(studio_client(code="perckylingua", is_active=False)),
+        )
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_active_user_accepts_registered_active_non_studio_application():
+    user = SimpleNamespace(user_pk=12, is_active=True)
+    token = create_access_token({
+        "sub": 12, "aud": "perckylingua", "client_app": "perckylingua",
+        "token_use": "app_access",
+    })
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    assert await get_current_active_user(
+        credentials=credentials, current_user=user, _client_application=None,
+        db=FakeDatabase(studio_client(code="perckylingua")),
     ) is user
 
 
@@ -430,6 +477,7 @@ async def test_client_app_management_requires_studio_scoped_admin_token(monkeypa
     authenticated_user = await get_current_studio_user(
         credentials=credentials,
         current_user=admin,
+        db=FakeDatabase(studio_client()),
     )
     assert await require_permission("client_apps:manage")(authenticated_user) is admin
 
@@ -471,6 +519,7 @@ async def test_non_admin_studio_tokens_cannot_manage_client_apps(role, monkeypat
     authenticated_user = await get_current_studio_user(
         credentials=credentials,
         current_user=user,
+        db=FakeDatabase(studio_client()),
     )
     with pytest.raises(HTTPException) as exc:
         await require_permission("client_apps:manage")(authenticated_user)
