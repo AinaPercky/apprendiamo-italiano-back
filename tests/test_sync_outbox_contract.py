@@ -176,6 +176,24 @@ async def test_oauth_authorization_code_orm_add_and_delete_are_not_journaled():
     assert session._mutations == []
 
 
+def test_dirty_oauth_authorization_code_is_not_queued_for_replication():
+    active = FakeActiveSession([])
+    session = DualWriteSession(active, None, "neon")
+    instance = OAuthAuthorizationCode(
+        code_hash="d" * 64,
+        user_pk=3,
+        client_code="studio",
+        redirect_uri="https://studio.example/oauth/callback",
+        code_challenge="challenge",
+    )
+    active.dirty.append(instance)
+
+    session._queue_dirty_objects()
+
+    assert session._mutations == []
+    assert id(instance) in session._queued_dirty_ids
+
+
 @pytest.mark.asyncio
 async def test_replay_rejects_oauth_authorization_codes_before_target_sql():
     target = FakeTargetSession()
