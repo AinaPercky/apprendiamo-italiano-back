@@ -132,7 +132,7 @@ async def test_existing_returning_columns_are_not_duplicated():
 
 
 @pytest.mark.asyncio
-async def test_oauth_authorization_code_core_dml_is_committed_locally_without_outbox_event():
+async def test_oauth_authorization_code_core_dml_executes_locally_without_outbox_event():
     table = OAuthAuthorizationCode.__table__
     row = {
         "code_pk": 17,
@@ -151,7 +151,8 @@ async def test_oauth_authorization_code_core_dml_is_committed_locally_without_ou
     statement = insert(table).values(**row)
     await session.execute(statement)
 
-    assert active.executed == [statement]
+    assert len(active.executed) == 1
+    assert active.executed[0] is statement
     assert not statement._returning
     assert session._mutations == []
 
@@ -251,7 +252,7 @@ async def test_pending_oauth_outbox_events_are_quarantined_without_deletion():
     assert any(
         "oauth_authorization_codes" in value
         for value in params.values()
-        if isinstance(value, (tuple, list, set))
+        if isinstance(value, (tuple, list, set, frozenset))
     )
     assert "DELETE" not in str(statement).upper()
 
