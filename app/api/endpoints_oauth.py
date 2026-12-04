@@ -135,7 +135,7 @@ async def exchange_authorization_code(
     client_id: str = Form(...),
     redirect_uri: str = Form(...),
     code_verifier: str = Form(...),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_oauth_db),
 ):
     if grant_type != "authorization_code" or not AUTH_CODE_RE.fullmatch(code) or not PKCE_VERIFIER_RE.fullmatch(code_verifier):
         raise HTTPException(status_code=400, detail="Échange OAuth invalide")
