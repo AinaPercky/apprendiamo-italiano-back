@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from .database import get_db
 from . import models
-from .client_applications import get_client_application, validate_app_code
+from .client_applications import client_applications, get_client_application, validate_app_code
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -143,6 +143,25 @@ def _ensure_client_application_matches(
         )
 
 
+
+
+async def _require_registered_application(
+    application_code: str,
+    db: AsyncSession,
+) -> dict:
+    """Require the JWT application identity to exist and remain active in the registry."""
+    result = await db.execute(
+        select(client_applications).where(client_applications.c.code == application_code)
+    )
+    application = result.mappings().first()
+    if application is None or not application["is_active"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Application cliente inconnue ou désactivée",
+        )
+    return dict(application)
+
+
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: AsyncSession = Depends(get_db),
@@ -181,8 +200,9 @@ async def get_current_studio_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     current_user: models.User = Depends(get_current_user),
     _client_application: Optional[dict] = Depends(get_client_application),
+    db: AsyncSession = Depends(get_db),
 ) -> models.User:
-    """Require Studio identity when present; optionally enforce it for legacy JWTs."""
+    """Require an active registered Studio identity; retain controlled legacy compatibility."""
     payload = verify_token(credentials.credentials)
     token_application = _application_identity_from_payload(payload)
     _ensure_client_application_matches(token_application, _client_application)
@@ -194,6 +214,8 @@ async def get_current_studio_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Un jeton d'accès destiné au Studio est requis",
         )
+    if token_application:
+        await _require_registered_application(token_application, db)
 
     enforcement = os.getenv("REQUIRE_STUDIO_APP_TOKEN", "false").strip().lower()
     if enforcement in {"1", "true", "yes", "on"} and token_application != "studio":
@@ -223,15 +245,19 @@ async def get_current_active_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     current_user: models.User = Depends(get_current_user),
     _client_application: Optional[dict] = Depends(get_client_application),
+    db: AsyncSession = Depends(get_db),
 ) -> models.User:
-    """Validate the optional app identifier against signed JWT application claims.
+    """Validate signed application identity against the active registry.
 
-    Missing X-Client-App and legacy generic JWTs remain compatible. The header
-    is never an authentication factor and cannot grant permissions.
+    Missing X-Client-App and legacy generic JWTs remain compatible. Application-
+    scoped JWTs must resolve to an active registry entry. The header is never
+    an authentication factor and cannot grant permissions.
     """
     payload = verify_token(credentials.credentials)
     token_application = _application_identity_from_payload(payload)
     _ensure_client_application_matches(token_application, _client_application)
+    if token_application:
+        await _require_registered_application(token_application, db)
 
     if not current_user.is_active:
         raise HTTPException(status_code=400, detail="Utilisateur inactif")
