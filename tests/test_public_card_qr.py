@@ -70,6 +70,7 @@ class PublicCardQRAuthorizationTests(unittest.IsolatedAsyncioTestCase):
         result = MagicMock()
         result.scalar_one_or_none.return_value = link
         db.execute = AsyncMock(return_value=result)
+        db.commit = AsyncMock()
         teacher = MagicMock(role="professeur", user_pk=7)
 
         with self.assertRaises(PermissionError):
